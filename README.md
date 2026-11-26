@@ -5,6 +5,7 @@
 ## 已实现的业务规则
 
 - **通道建模**：通道连接两个点位，包含通行分钟数；支持单向、反向或双向。可在创建点位时标记 `can_wait: true`，也可在创建通道时通过 `wait_point_ids` / `wait_points` 指定等候点。
+- **通道录入原子性与编号**：通道与其内联等候点一起生效。省略 `id` 的等候点一律新建，自动编号（`PT-0001` 起）会跳过库中已有点号以及本次请求里明确填写的点号，因此不会覆盖已有点，也不会把同次请求的两个点并成一个；明确填写编号的点位仍按原规则登记（已有点置为可等候，字符串编号不改名称）。任一等候点格式有误时整笔以 `4xx` 拒绝，已新增/修改的点位、通道以及点位/通道的下一次自动编号全部回滚。
 - **发单校验**：引导单记录起点、出发分钟、终点、到达期限。只有在当前封闭安排下能找到不晚于期限的路线时才发单；否则返回 `409`、不可行路线和原因，且不创建单号。
 - **途中报到**：报到记录点位和分钟；之后始终以“最新一条报到”的点位与分钟作为续算起点。报到终点即结单。
 - **等候限制**：搜索按整数分钟推进；只有 `can_wait=true` 的点位允许等待。非等候点不能通过“原地等待”绕过封闭。
@@ -61,11 +62,31 @@ python scripts/demo.py --base-url http://127.0.0.1:8000
 pytest -q
 ```
 
-本仓库交付前已在隔离虚拟环境中运行：
+本仓库交付前已在隔离环境（Python 3.11 + 按 `requirements-dev.txt` 安装依赖）中运行：
 
 ```text
-12 passed
+26 passed
 DEMO PASSED: 发单、报到、受阻回滚、封闭后改线、等候与结单均符合预期。
+```
+
+其中 `tests/test_passage_wait_points_fix.py` 覆盖：自动编号避开已有点号/本次明确点号、同次请求多点不合并、显式编号原规则、格式错误整笔回滚（点位/通道/下一次自动编号），以及录入失败不得改变封路核定结果。
+
+## 交付环境的容器限制
+
+本交付环境没有可用的 Docker CLI/守护进程（无 `/var/run/docker.sock`、无 `dockerd`、进程 capabilities 为空且无 root/rootless 条件），因此未能在该环境实际执行 `docker compose up --build`。已完成的等价验证：
+
+- `docker-compose.yml` 通过 YAML 解析，`api` / `demo` 两个服务、健康检查与 `depends_on: service_healthy` 配置保持不变；
+- 用 Dockerfile 的同一条启动命令在本地运行 Uvicorn（`uvicorn app.main:app --host 0.0.0.0 --port 8000`）；
+- 对该真实 HTTP 服务运行 `scripts/demo.py`，输出 `DEMO PASSED`；
+- 另用真实 HTTP 请求复核编号冲突、整笔回滚，以及“失败录入不会把不可停留中段变成等候区、封路核定仍返回 409”。
+
+在具备 Docker 的机器上，下列命令仍可直接完成 Compose 启动与自动演示：
+
+```bash
+docker compose up --build
+# 或只起 API，再另开终端：
+docker compose up --build api
+docker compose run --rm demo
 ```
 
 ## 主要接口
@@ -194,4 +215,4 @@ curl http://127.0.0.1:8000/api/guide-orders/GD-0002/route
 - 分钟按单日 `0..1440` 的整数分钟建模；不支持小数分钟。
 - 如果等候点位于一条长通道中间，需要把该通道按位置拆成两条带各自通行分钟数的通道；仅有总通行分钟数无法推断到达中间点的时刻。
 - 未实现鉴权、多馆员协作锁、持久化数据库和跨日排班。
-- 本交付环境没有可用的 Docker CLI/守护进程，因此未能在该环境实际执行 `docker compose up --build`；已验证 Compose YAML 可解析、Dockerfile 使用标准 `python:3.11-slim` 启动方式，并用等价的本地 Uvicorn 进程跑通了同一演示脚本和 pytest。
+- 本交付环境无 Docker 守护进程，未能实际执行 `docker compose up --build`；容器相关验证与等价的本地 Uvicorn/演示/pytest 结果见上文“交付环境的容器限制”。
